@@ -1,0 +1,55 @@
+name: External iPhone build
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/external-ios.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 10456012c84261a648005dc594c07bde4c5a5370
+      - name: Use external VPN
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('project.yml')
+          s=p.read_text()
+          s=s[:s.index('  GlideTunnel:\n')]+s[s.index('  SkydiveActivity:\n'):]
+          s=s.replace('      - target: GlideTunnel\n        embed: true\n','').replace('        CODE_SIGN_ENTITLEMENTS: Templates/EmbeddedTunnel/Host.entitlements\n','')
+          assert 'GlideTunnel' not in s and 'CODE_SIGN_ENTITLEMENTS' not in s
+          p.write_text('# Modified for external VPN only\n'+s)
+          for name in ['GlideReconnect','PhoneSetup','ProbeModel']:
+              p=Path('Examples/CellUseDemo')/(name+'.swift')
+              s=p.read_text()
+              if name!='ProbeModel':
+                  pos=s.index('localConnection.connect(displayName:')
+                  start=s.rindex('\n',0,pos)+1
+                  end=s.index('\n',s.index('}',s.index('catch {',pos)))+1
+                  s=s[:start]+s[end:]
+              s=s.replace('model.localConnection.status == .connected && model.initialized','model.initialized').replace(' || model.localConnection.status == .connected','').replace('model.localConnection.disconnect()','// External VPN remains connected.').replace('vpnPeer = TunnelConfiguration.standard.deviceAddress','vpnPeer = "10.7.0.1"')
+              assert 'localConnection.connect(' not in s
+              p.write_text('// Modified for external VPN only\n'+s)
+          Path('Config/Local.xcconfig').write_text('PROBE_BUNDLE_ID = org.localbuild.skydivephone\nPROBE_TEAM =\n')
+          PY
+      - name: Prepare tools
+        run: |
+          brew install xcodegen ripgrep
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+            sh /tmp/rustup-init.sh -y --profile minimal --no-modify-path
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Compile unsigned app
+        run: bash Scripts/build-macos.sh
+      - uses: actions/upload-artifact@v4
+        if: always() && !cancelled()
+        with:
+          name: Skydive-external-unsigned
+          path: .build/cell-use-demo-unsigned.ipa
+          if-no-files-found: error
